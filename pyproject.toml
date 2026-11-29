@@ -38,7 +38,7 @@ dependencies = [
 
 [project.optional-dependencies]
 axosim-demo = [
-    "axosim @ git+https://github.com/Axym-Labs/axosim.git@4b63f65729fee4eb0f92bb08d548dfe6f84435d6",
+    "axosim @ git+https://github.com/Axym-Labs/axosim-v1-history.git@4b63f65729fee4eb0f92bb08d548dfe6f84435d6",
     "pandas==3.0.6",
     "pyarrow==25.0.1",
     "brian2==2.10.1",
