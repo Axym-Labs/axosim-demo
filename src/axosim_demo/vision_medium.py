@@ -104,7 +104,7 @@ class SummedCore:
         return excitatory[:, None] * self.excitatory_row - inhibitory[:, None] * self.inhibitory_row
 
     @torch.no_grad()
-    def step(self, summed, traces, hidden):
+    def step(self, summed, traces, hidden, return_spike=False):
         """Advance every row by one ms; returns the voltage (mV) and the new state."""
         model, c = self.model, self.model.config
         if c.site_rank:
@@ -139,8 +139,11 @@ class SummedCore:
                 hidden[index] = state[None]
         if c.readout_input:
             x = torch.cat([x, drive], -1)
-        _, voltage = model.outputs(x)
-        return voltage[..., 0] * VOLTAGE_SCALE + VOLTAGE_OFFSET, traces, hidden
+        spike, voltage = model.outputs(x)
+        voltage = voltage[..., 0] * VOLTAGE_SCALE + VOLTAGE_OFFSET
+        if return_spike:  # the spike logit of the ms as well
+            return voltage, traces, hidden, spike
+        return voltage, traces, hidden
 
 
 @torch.no_grad()
@@ -258,7 +261,7 @@ class AxoSimMediumFlyVis:
         }
 
     @torch.no_grad()
-    def advance_ms(self, frame, state):
+    def advance_ms(self, frame, state, return_spike=False):
         """Advance one ms. ``frame``: ``(batch, 721)`` luminance of this ms. Returns the new state;
         ``state["activity"]`` is then the normalized soma voltage of every cell, ``(cells, batch)``."""
         batch = state["batch"]
@@ -268,10 +271,12 @@ class AxoSimMediumFlyVis:
         signed = torch.sparse.mm(self.weight_matrix, activity) * self.edge_event_gain
         signed = signed.reshape(-1)
         summed = self.core.summed_from_rates(signed.clamp(min=0), (-signed).clamp(min=0))
-        voltage, traces, hidden = self.core.step(summed, state["traces"], state["hidden"])
+        stepped = self.core.step(summed, state["traces"], state["hidden"], return_spike=return_spike)
+        voltage, traces, hidden = stepped[:3]
         activity = ((voltage.float() - VOLTAGE_OFFSET) / VOLTAGE_SCALE).view(self.n_nodes, batch)
         return {"traces": traces, "hidden": hidden, "activity": activity, "batch": batch,
-                "excitatory_events_per_ms": signed.clamp(min=0), "inhibitory_events_per_ms": (-signed).clamp(min=0)}
+                "excitatory_events_per_ms": signed.clamp(min=0), "inhibitory_events_per_ms": (-signed).clamp(min=0),
+                **({"spike_logit": stepped[3].view(self.n_nodes, batch)} if return_spike else {})}
 
     # --- stimuli ---------------------------------------------------------------------------------
     @staticmethod

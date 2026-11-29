@@ -451,7 +451,7 @@ def render(args):
     left_cats = ([int(c) for c, s in learned_sets[left_kind].items() if s["discernible"]]
                  if left_kind else [])
     raw_sets = disc["raw_voltage"]
-    right_group = [
+    right_group = [] if args.no_group_ovals else [
         (kind, c)
         for kind in raw_groups
         for c, s in raw_sets[kind].items()
@@ -947,6 +947,8 @@ def main():
     parser.add_argument("--poster-azimuth", type=float, default=180.0)
     parser.add_argument("--point-size", type=float, default=4.8)
     parser.add_argument("--photographs", type=int, default=4)
+    parser.add_argument("--no-group-ovals", action="store_true",
+                        help="mark only individual photographs in the raw panel (e.g. when each photograph is one point)")
     parser.add_argument(
         "--learned-set",
         default="sectors_4_of_90deg_centered",
