@@ -335,7 +335,7 @@ def _film_runtime(contract, *, root, checkpoint, device):
     view = NetworkView(results_dir / vision_contract["flyvis_network"])
     network = view.init_network("best")
     selected = scored["selected"]
-    if contract.get("runtime") == "medium":
+    if contract.get("runtime") in ("medium", "second-generation"):
         from .vision_medium import AxoSimMediumFlyVis
 
         runtime = AxoSimMediumFlyVis(
@@ -433,7 +433,7 @@ def run_experiment(
         uniform_stimulus = np.full_like(
             continuous_stimulus, float(normalization["mean"])
         )
-    medium = contract.get("runtime") == "medium"
+    medium = contract.get("runtime") in ("medium", "second-generation")
     if medium:
         # The film and its mean-gray control run side by side, each from rest; the native
         # 1 ms film states are kept for the demo-space rendering.

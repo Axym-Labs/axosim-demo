@@ -321,7 +321,7 @@ def run_experiment(
 ):
     config = Path(config)
     contract = json.loads(config.read_text())
-    if contract.get("runtime") == "medium":
+    if contract.get("runtime") in ("medium", "second-generation"):
         return run_experiment_medium(config=config, root=root, output=output,
                                      checkpoint=contract.get("checkpoint", checkpoint), device=device)
     manifold_contract = json.loads(Path(contract["natural_manifold_config"]).read_text())
@@ -607,7 +607,7 @@ def run_experiment_medium(*, config, root, output, checkpoint, device="cuda"):
         # (phases, cells, components): the raw orbit in float32 would take about 5 GB on the shared
         # GPU, so it is kept in float16 (relative rounding 5e-4 per component, which averages out of
         # a 10-million-component RMS distance) and every distance is accumulated in float32.
-        components_per_cell = 2 * runtime.core.model.config.width + 1
+        components_per_cell = runtime.core.model.config.width + runtime.core.filter_size + 1
         reference = torch.empty((phases, len(endogenous_index), components_per_cell),
                                 dtype=torch.float16, device=runtime.device)
         phase = 0

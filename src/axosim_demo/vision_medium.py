@@ -1,4 +1,4 @@
-"""AxoSim medium (second generation) on the exact expanded FlyVis visual graph.
+"""Second-generation AxoSim (the medium or the small model) on the exact expanded FlyVis visual graph.
 
 The first-generation adapter (``vision_axosim.AxoSimFlyVis``) fed graded
 currents into AxoSim-Lite's four-sample patch step, so every edge was delayed
@@ -31,6 +31,12 @@ from axosim.neuron.models import VOLTAGE_OFFSET, VOLTAGE_SCALE, load_model
 
 DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[2] / "data/checkpoints/axosim-medium.pt"
 MEDIUM_SHA256 = "0c359c29ef03387c034e5ec8aaea4b1585df854aa6a9524ed724d070759e87ad"
+# The frozen second-generation checkpoints this adapter accepts: the medium model (GRU width 128) and
+# the small population model (GRU width 32, rank-16 site rows), runs/second-iteration/full/{medium,small}.
+KNOWN_CHECKPOINTS = {
+    MEDIUM_SHA256: "medium",
+    "563cbad03787b198040031c56ff1b9c05b4d176fd0013d372969615cfc67c36a": "small",
+}
 
 
 def _sha256(path):
@@ -42,9 +48,9 @@ def _sha256(path):
 
 
 def load_medium(checkpoint=DEFAULT_CHECKPOINT, device="cpu"):
-    """The frozen medium checkpoint and the names of its trained cells."""
-    if _sha256(checkpoint) != MEDIUM_SHA256:
-        raise ValueError("AxoSim medium checkpoint differs from the frozen protocol")
+    """A frozen second-generation checkpoint (medium or small) and the names of its trained cells."""
+    if _sha256(checkpoint) not in KNOWN_CHECKPOINTS:
+        raise ValueError("AxoSim checkpoint differs from the frozen protocol")
     model, saved = load_model(checkpoint, device=device)
     return model.eval(), saved
 
@@ -552,7 +558,7 @@ def main():
     args = parser.parse_args()
     if args.command == "verify-summed-path":
         model, saved = load_medium(args.checkpoint)
-        result = {"checkpoint_sha256": MEDIUM_SHA256}
+        result = {"checkpoint_sha256": _sha256(args.checkpoint)}
         for cell in saved["cells"]:
             result[cell] = verify_summed_path(model, saved["cell_index"][cell], rows=32, steps=300,
                                               device=args.device)

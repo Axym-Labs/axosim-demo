@@ -281,7 +281,7 @@ def _load_runtime(contract, device):
     view = NetworkView(results_dir / vision_contract["flyvis_network"])
     network = view.init_network("best")
     selected = scored["selected"]
-    if contract.get("runtime") == "medium":
+    if contract.get("runtime") in ("medium", "second-generation"):
         from .vision_medium import AxoSimMediumFlyVis
 
         runtime = AxoSimMediumFlyVis(
@@ -323,7 +323,7 @@ def record_voltages(config=DEFAULT_CONFIG, *, device="cuda", max_display_images=
     if not manifest_path.exists():
         prepare_data(config_path)
     manifest = json.loads(manifest_path.read_text())
-    if contract.get("runtime") == "medium":
+    if contract.get("runtime") in ("medium", "second-generation"):
         return _record_voltages_batched(
             contract, config_path, manifest_path, manifest,
             lambda: _load_runtime(contract, device), max_display_images=max_display_images,
@@ -778,7 +778,7 @@ def analyze(config=DEFAULT_CONFIG, *, device="cuda"):
     frozen_still_selected = representation_selection["selected"] == "layer_mean_std"
     representation_selection["frozen_representation_still_selected"] = frozen_still_selected
     if not frozen_still_selected:
-        if contract.get("runtime") != "medium":
+        if contract.get("runtime") not in ("medium", "second-generation"):
             raise RuntimeError(
                 "frozen layer_mean_std representation no longer wins development-only CV"
             )
