@@ -256,7 +256,7 @@ def _render_tree(manifest, output):
 
 
 def _render_sampling(manifest, output):
-    """Stimulus timeline and the two readouts: the scored time course and the raw final window."""
+    """Stimulus timeline and the two readouts: the direction readout's time course and the raw final window."""
     count = len(manifest["rows"])
     left, right, total_ms, onset_ms = 340, 1985, 320, 80
 
@@ -267,7 +267,7 @@ def _render_sampling(manifest, output):
     pieces += [
         r"\node[font=\sffamily\fontsize{30}{35}\selectfont,text=Ink] at (1160,895) {Move natural images across the retina and record T4/T5 cells and their inputs};",
         r"\node[font=\sffamily\fontsize{30}{35}\selectfont,text=Ink,align=center] at (2350,882) {Image-direction\\embedding vectors};",
-        rf"\node[font=\sffamily\fontsize{{22}}{{26}}\selectfont,text=Ink,align=center] at ({_number(x(200))},552) {{Scored readout: each cell scaled by its spread over the 12 directions,\\mean and SD per cell type in six 40 ms bins after motion onset}};",
+        rf"\node[font=\sffamily\fontsize{{22}}{{26}}\selectfont,text=Ink,align=center] at ({_number(x(200))},552) {{Direction readout: each cell scaled by its spread over the 12 directions,\\mean and SD per cell type in six 40 ms bins after motion onset}};",
     ]
     for y, label, angle in ((735, "Image 1", 22), (420, "Image 2", 140), (140, f"Image {count}", 228)):
         pieces.append(rf"\node[anchor=east,font=\sffamily\fontsize{{30}}{{35}}\selectfont,text=Ink] at (240,{y}) {{{label}}};")
@@ -287,7 +287,7 @@ def _render_sampling(manifest, output):
     pieces += [
         r"\node[font=\sffamily\fontsize{24}{26}\selectfont,text=Ink] at (180,280) {$\vdots$};",
         rf"\draw[decorate,decoration={{brace,amplitude=9pt,mirror}},line width=1.3pt] ({_number(x(onset_ms))},620) -- ({right},620);",
-        rf"\node[anchor=south,font=\sffamily\fontsize{{20}}{{24}}\selectfont,text=GoodBlue] at ({_number(x(260))},785) {{Raw displays: final 120 ms}};",
+        rf"\node[anchor=south,font=\sffamily\fontsize{{20}}{{24}}\selectfont,text=GoodBlue] at ({_number(x(260))},785) {{Raw-voltage UMAPs: final 120 ms}};",
         rf"\node[anchor=south,font=\sffamily\fontsize{{20}}{{24}}\selectfont,text=Muted] at ({_number(x(40))},785) {{gray}};",
     ]
     for ms, text in ((0, "0"), (onset_ms, "80 ms: motion onset"), (total_ms, "320 ms")):
@@ -479,7 +479,7 @@ def _render_subspace_distance(analysis, metrics, output):
         (~train[pair_i]) & (~train[pair_j]),
         train[pair_i] ^ train[pair_j],
     ]
-    names = ["train-train pairs", "test-test pairs", "train-test pairs"]
+    names = ["training photographs", "held-out photographs", "training vs. held-out"]
     keys = ["train-train", "test-test", "train-test"]
     body = [
         "\\fill[Paper] (0,0) rectangle (1360,590);",
