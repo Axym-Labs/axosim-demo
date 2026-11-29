@@ -281,13 +281,24 @@ def _load_runtime(contract, device):
     view = NetworkView(results_dir / vision_contract["flyvis_network"])
     network = view.init_network("best")
     selected = scored["selected"]
-    runtime = AxoSimFlyVis(
-        network,
-        checkpoint=contract["checkpoint"],
-        morphology_index=selected["morphology_index"],
-        edge_current_gain=selected["edge_current_gain"],
-        device=device,
-    )
+    if contract.get("runtime") == "medium":
+        from .vision_medium import AxoSimMediumFlyVis
+
+        runtime = AxoSimMediumFlyVis(
+            network,
+            checkpoint=contract["checkpoint"],
+            cell=selected["cell"],
+            edge_event_gain=selected["edge_event_gain"],
+            device=device,
+        )
+    else:
+        runtime = AxoSimFlyVis(
+            network,
+            checkpoint=contract["checkpoint"],
+            morphology_index=selected["morphology_index"],
+            edge_current_gain=selected["edge_current_gain"],
+            device=device,
+        )
     layers = tuple(contract["record_layers"])
     record_index = np.concatenate(
         [
@@ -304,7 +315,7 @@ def _load_runtime(contract, device):
     )
 
 
-def record_voltages(config=DEFAULT_CONFIG, *, device="cuda"):
+def record_voltages(config=DEFAULT_CONFIG, *, device="cuda", max_display_images=None):
     """Record actual T4/T5 AxoSim soma voltages for every image/direction trial."""
     config_path, contract = _load_contract(config)
     root = Path(contract["output_root"])
@@ -312,6 +323,11 @@ def record_voltages(config=DEFAULT_CONFIG, *, device="cuda"):
     if not manifest_path.exists():
         prepare_data(config_path)
     manifest = json.loads(manifest_path.read_text())
+    if contract.get("runtime") == "medium":
+        return _record_voltages_batched(
+            contract, config_path, manifest_path, manifest,
+            lambda: _load_runtime(contract, device), max_display_images=max_display_images,
+        )
     runtime, record_index, retinal, scored, vision_contract = _load_runtime(
         contract, device
     )
@@ -379,6 +395,101 @@ def record_voltages(config=DEFAULT_CONFIG, *, device="cuda"):
         "graph": scored["graph"],
         "selected_axosim_substitution": scored["selected"],
         "images": len(manifest["rows"]),
+        "directions": angles.tolist(),
+        "trials": len(voltage),
+        "recorded_neurons": int(voltage.shape[1]),
+        "record_layers": contract["record_layers"],
+        "voltage_min_mv": float(voltage.min()),
+        "voltage_max_mv": float(voltage.max()),
+        "voltage_mean_mv": float(voltage.mean()),
+        "voltage_std_mv": float(voltage.std()),
+        "recording_sha256": _sha256(result_path),
+        "wall_seconds": time.monotonic() - started,
+        "controller_or_motor_output": False,
+    }
+    (root / "recording-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
+def _record_voltages_batched(contract, config_path, manifest_path, manifest, load_runtime, *,
+                             max_display_images=None):
+    """Second-generation recording: the twelve directions of a photograph run as one batch.
+
+    Every trial still starts from rest and is independent of the others. Photographs of the
+    scored 60-image cohort are recorded first; display-only photographs follow and the
+    recording resumes from ``parts/`` if interrupted, so a partial display set is explicit.
+    """
+    from .vision_medium import retry_on_oom
+
+    root = Path(contract["output_root"])
+    parts = root / "parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    cfg = contract["stimulus"]
+    angles = np.asarray(cfg["directions_degrees"], np.float32)
+    dt = float(cfg["dt_seconds"])
+    final = int(cfg["average_final_frames"])
+    rows = manifest["rows"]
+    scored_rows = [i for i, row in enumerate(rows) if row["evaluation_split"] != "display-only"]
+    display_rows = [i for i, row in enumerate(rows) if row["evaluation_split"] == "display-only"]
+    if max_display_images is not None:
+        display_rows = display_rows[: int(max_display_images)]
+    started = time.monotonic()
+    scored = json.loads(Path(contract["scored_summary"]).read_text())
+    runtime = None
+    for count, image_number in enumerate(scored_rows + display_rows):
+        part = parts / f"{image_number:04d}.npz"
+        if part.exists():
+            continue
+        if runtime is None:
+            runtime, record_index, retinal, scored, vision_contract = load_runtime()
+            u, v, retinal_x, retinal_y = retinal
+            np.savez_compressed(root / "retinal-coordinates.npz", u=u, v=v)
+        row = rows[image_number]
+        _, luminance, stats = _load_rgb_and_stats(row["path"], int(cfg["image_size_pixels"]))
+        stimuli = np.stack([_motion_stimulus(luminance, retinal_x, retinal_y, float(a), cfg) for a in angles])
+        _, normalized = retry_on_oom(
+            runtime.run_batch, stimuli, source_dt=dt,
+            target_dt=float(vision_contract["protocol"]["axosim_dt_seconds"]),
+            record_index=record_index, chunk=int(contract.get("trial_chunk", len(angles))),
+        )
+        mv = normalized_soma_to_mv(normalized, bias_mv=cfg["soma_bias_mv"], scale_per_mv=cfg["soma_scale_per_mv"])
+        np.savez_compressed(part, voltage_mv=mv[:, -final:].mean(axis=1).astype(np.float32),
+                            direction_degrees=angles, image_statistics=stats)
+        print(f"recorded image {image_number} ({row['source']}, {row['evaluation_split']}) "
+              f"[{count + 1}/{len(scored_rows) + len(display_rows)}] {time.monotonic() - started:.0f} s", flush=True)
+    voltage, image_index, direction, image_stats = [], [], [], []
+    recorded_rows = [i for i in range(len(rows)) if (parts / f"{i:04d}.npz").exists()]
+    for image_number in recorded_rows:
+        with np.load(parts / f"{image_number:04d}.npz") as data:
+            voltage.append(data["voltage_mv"])
+            image_index.append(np.full(len(data["direction_degrees"]), image_number, np.int16))
+            direction.append(data["direction_degrees"])
+            image_stats.append(np.repeat(data["image_statistics"][None], len(data["direction_degrees"]), 0))
+    voltage = np.concatenate(voltage).astype(np.float32)
+    image_index = np.concatenate(image_index)
+    direction = np.concatenate(direction).astype(np.float32)
+    result_path = root / "axosim-optic-flow-voltage.npz"
+    np.savez_compressed(
+        result_path, voltage_mv=voltage, image_index=image_index, direction_degrees=direction,
+        image_statistics=np.concatenate(image_stats).astype(np.float32),
+        statistic_names=np.asarray(["mean luminance", "RMS contrast", "edge energy", "mean saturation"]),
+        layer_index=np.repeat(np.arange(len(contract["record_layers"])), 721),
+        layers=np.asarray(contract["record_layers"]),
+        **dict(np.load(root / "retinal-coordinates.npz")),
+    )
+    summary = {
+        "status": "complete" if len(recorded_rows) == len(rows) else "partial display set",
+        "scope": "frozen pretrained AxoSim medium neurons on the exact expanded FlyVis graph under translated natural photographs, 1 ms graph steps",
+        "quantity": "AxoSim medium soma-voltage output in millivolts",
+        "config_sha256": _sha256(config_path),
+        "manifest_sha256": _sha256(manifest_path),
+        "checkpoint_sha256": scored["axosim_checkpoint_sha256"],
+        "graph": scored["graph"],
+        "selected_axosim_substitution": scored["selected"],
+        "images": len(recorded_rows),
+        "scored_images_recorded": int(sum(i in set(recorded_rows) for i in scored_rows)),
+        "display_images_recorded": int(len(recorded_rows) - sum(i in set(recorded_rows) for i in scored_rows)),
+        "manifest_images": len(rows),
         "directions": angles.tolist(),
         "trials": len(voltage),
         "recorded_neurons": int(voltage.shape[1]),
@@ -664,10 +775,15 @@ def analyze(config=DEFAULT_CONFIG, *, device="cuda"):
     representation_selection = _development_representation_cv(
         centered, direction, image_index, train_mask, int(contract["seed"])
     )
-    if representation_selection["selected"] != "layer_mean_std":
-        raise RuntimeError(
-            "frozen layer_mean_std representation no longer wins development-only CV"
-        )
+    frozen_still_selected = representation_selection["selected"] == "layer_mean_std"
+    representation_selection["frozen_representation_still_selected"] = frozen_still_selected
+    if not frozen_still_selected:
+        if contract.get("runtime") != "medium":
+            raise RuntimeError(
+                "frozen layer_mean_std representation no longer wins development-only CV"
+            )
+        # The representation stays frozen; the replication reports the failed check.
+        print("WARNING: layer_mean_std no longer wins the development-only CV", flush=True)
     raw_x, raw_keep, _, _ = _standardize_train(centered, train_mask)
     activation_x, activation_keep, _, _ = _standardize_train(
         full_voltage, np.ones(len(full_voltage), dtype=bool)
@@ -936,11 +1052,12 @@ def main():
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--max-display-images", type=int, default=None)
     args = parser.parse_args()
     if args.command == "prepare":
         result = prepare_data(args.config)
     elif args.command == "record":
-        result = record_voltages(args.config, device=args.device)
+        result = record_voltages(args.config, device=args.device, max_display_images=args.max_display_images)
     elif args.command == "analyze":
         result = analyze(args.config, device=args.device)
     elif args.command == "render-plots":

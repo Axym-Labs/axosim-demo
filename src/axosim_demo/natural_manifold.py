@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from scipy.ndimage import map_coordinates
 
-from .neural import DEFAULT_CHECKPOINT
+from .vision_axosim import DEFAULT_CHECKPOINT
 from .tikz_plot import FONT_PATH
 from .vision_axosim import AxoSimFlyVis
 
@@ -335,13 +335,24 @@ def _film_runtime(contract, *, root, checkpoint, device):
     view = NetworkView(results_dir / vision_contract["flyvis_network"])
     network = view.init_network("best")
     selected = scored["selected"]
-    runtime = AxoSimFlyVis(
-        network,
-        checkpoint=checkpoint,
-        morphology_index=selected["morphology_index"],
-        edge_current_gain=selected["edge_current_gain"],
-        device=device,
-    )
+    if contract.get("runtime") == "medium":
+        from .vision_medium import AxoSimMediumFlyVis
+
+        runtime = AxoSimMediumFlyVis(
+            network,
+            checkpoint=contract.get("checkpoint", checkpoint),
+            cell=selected["cell"],
+            edge_event_gain=selected["edge_event_gain"],
+            device=device,
+        )
+    else:
+        runtime = AxoSimFlyVis(
+            network,
+            checkpoint=checkpoint,
+            morphology_index=selected["morphology_index"],
+            edge_current_gain=selected["edge_current_gain"],
+            device=device,
+        )
     layers = tuple(contract["record_layers"])
     record_index = np.concatenate(
         [
@@ -414,20 +425,6 @@ def run_experiment(
     stimuli = contract["scenes"]
     warmup_steps = round(float(contract["warmup_seconds"]) / source_dt)
     stride = len(time) - warmup_steps
-    _, continuous_response = runtime.run_stimulus(
-        continuous_stimulus,
-        source_dt=source_dt,
-        target_dt=vision_contract["protocol"]["axosim_dt_seconds"],
-        record_index=record_index,
-    )
-    continuous_response = continuous_response.reshape(-1, len(layers), 721)
-    dynamic = np.asarray(
-        [
-            continuous_response[index * stride : index * stride + len(time)]
-            for index in range(len(stimuli))
-        ],
-        dtype=np.float32,
-    )
     if normalization is None:
         uniform_stimulus = np.repeat(
             continuous_stimulus.mean(axis=1, keepdims=True), 721, axis=1
@@ -436,12 +433,54 @@ def run_experiment(
         uniform_stimulus = np.full_like(
             continuous_stimulus, float(normalization["mean"])
         )
-    _, continuous_uniform = runtime.run_stimulus(
-        uniform_stimulus,
-        source_dt=source_dt,
-        target_dt=vision_contract["protocol"]["axosim_dt_seconds"],
-        record_index=record_index,
+    medium = contract.get("runtime") == "medium"
+    if medium:
+        # The film and its mean-gray control run side by side, each from rest; the native
+        # 1 ms film states are kept for the demo-space rendering.
+        from .vision_medium import retry_on_oom
+
+        _, both, native, native_time = retry_on_oom(
+            runtime.run_batch,
+            np.stack([continuous_stimulus, uniform_stimulus]),
+            source_dt=source_dt,
+            target_dt=vision_contract["protocol"]["axosim_dt_seconds"],
+            record_index=record_index,
+            native_every=int(contract.get("block_state_ms", 16)),
+            share_prefix=False,
+        )
+        continuous_response, uniform_response = both[0], both[1]
+        output_path = Path(output)
+        output_path.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            output_path / "block-states.npz",
+            states=native[0].astype(np.float32),
+            time=native_time.astype(np.float64),
+        )
+        del native
+    else:
+        _, continuous_response = runtime.run_stimulus(
+            continuous_stimulus,
+            source_dt=source_dt,
+            target_dt=vision_contract["protocol"]["axosim_dt_seconds"],
+            record_index=record_index,
+        )
+    continuous_response = continuous_response.reshape(-1, len(layers), 721)
+    dynamic = np.asarray(
+        [
+            continuous_response[index * stride : index * stride + len(time)]
+            for index in range(len(stimuli))
+        ],
+        dtype=np.float32,
     )
+    if medium:
+        continuous_uniform = uniform_response
+    else:
+        _, continuous_uniform = runtime.run_stimulus(
+            uniform_stimulus,
+            source_dt=source_dt,
+            target_dt=vision_contract["protocol"]["axosim_dt_seconds"],
+            record_index=record_index,
+        )
     continuous_uniform = continuous_uniform.reshape(-1, len(layers), 721)
     uniform = np.asarray(
         [
@@ -694,6 +733,61 @@ def place_in_demo_space(*, config=DEFAULT_CONFIG, block_states, demo_work, outpu
     }
     (output / "path.json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
+
+
+def fit_film_state_space(*, block_states, output, browser_config=None, video_every=2, warmup_seconds=1.0):
+    """A film-only state space for runs whose neuron model has no demo database.
+
+    The interactive demo's state cloud holds first-generation AxoSim-Lite states, so states of
+    another neuron model cannot be placed in it. This fits the demo's construction on the film's
+    own block-end states instead: standardization and PCA-50 (demo ``fit_latent``), and the 3D
+    state-cloud UMAP of every second state (demo ``fit_state_cloud``, same settings and seed),
+    labelled by film segment. Writes ``latent.npz`` and ``state-cloud.npz`` (for ``place``) and the
+    packed ``site/state-cloud.{json,bin}`` (for the website's panel renderer).
+    """
+    import umap
+
+    from .demo_database import DEFAULT_CONFIG as BROWSER_CONFIG
+    from .demo_database import _pack, quantize
+
+    cfg = json.loads(Path(browser_config or BROWSER_CONFIG).read_text())["latent"]
+    with np.load(Path(block_states) / "block-states.npz") as data:
+        states, block_time = data["states"].astype(np.float64), data["time"]
+    fit = states[block_time >= warmup_seconds]
+    mean = fit.mean(0)
+    scale = fit.std(0)
+    scale = np.where(scale > 1e-6, scale, 1.0)
+    standardized = (fit - mean) / scale
+    _, singular, vh = np.linalg.svd(standardized - standardized.mean(0), full_matrices=False)
+    components = vh[: cfg["pca_components"]]
+    signs = np.sign(components[np.arange(len(components)), np.abs(components).argmax(1)])
+    components = components * signs[:, None]
+    explained = float((singular[: cfg["pca_components"]] ** 2).sum() / (singular**2).sum())
+    latent = (standardized @ components.T).astype(np.float32)
+    cloud_states, quant = quantize(latent[::video_every])
+    params = cfg["state_umap"]
+    coords = umap.UMAP(n_components=3, n_neighbors=params["n_neighbors"], min_dist=params["min_dist"],
+                       metric=params["metric"], random_state=cfg["random_seed"]).fit_transform(cloud_states)
+    coords = coords.astype(np.float32)
+    coords -= coords.mean(axis=0)
+    coords /= np.abs(coords).max()
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    np.savez(output / "latent.npz", mean=mean.astype(np.float32), scale=scale.astype(np.float32),
+             components=components.astype(np.float32))
+    labels = np.zeros(len(cloud_states), dtype=np.uint8)
+    np.savez(output / "state-cloud.npz", states=cloud_states, quant=quant, coords=coords, labels=labels,
+             video_ids=np.asarray([]))
+    _pack(output / "site", "state-cloud", [
+        ("latent_quant", quant.astype(np.float32)),
+        ("latent_q", np.round(cloud_states / quant).clip(-127, 127).astype(np.int8)),
+        ("coords", coords), ("labels", labels)], meta={"video_ids": []})
+    report = {"object": "film-only state space: PCA-50 and 3D UMAP of the film's own block-end states",
+              "fit_states": int(len(fit)), "cloud_points": int(len(cloud_states)),
+              "pca_explained_variance": explained, "settings": {"pca_components": cfg["pca_components"],
+              "state_umap": params, "random_seed": cfg["random_seed"], "every": video_every}}
+    (output / "state-space.json").write_text(json.dumps(report, indent=2) + "\n")
+    return report
 
 
 def _right_gradient(start=540, exponent=0.72):
@@ -1056,6 +1150,9 @@ def main():
     place.add_argument("--block-states", type=Path, required=True)
     place.add_argument("--demo-work", type=Path, required=True, help="connectome demo work directory (latent.npz, state-cloud.npz)")
     place.add_argument("--output", type=Path, required=True)
+    space = subparsers.add_parser("fit-film-space")
+    space.add_argument("--block-states", type=Path, required=True)
+    space.add_argument("--output", type=Path, required=True)
     render = subparsers.add_parser("render")
     render.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     render.add_argument("--recording", type=Path, required=True)
@@ -1084,6 +1181,8 @@ def main():
             checkpoint=args.checkpoint,
             device=args.device,
         )
+    elif args.command == "fit-film-space":
+        result = fit_film_state_space(block_states=args.block_states, output=args.output)
     elif args.command == "place":
         result = place_in_demo_space(
             config=args.config,

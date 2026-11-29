@@ -46,6 +46,16 @@ axosim-demo = [
     "scikit-learn>=1.7,<2.0",
     "umap-learn>=0.5.9,<0.6",
 ]
+# Second-generation AxoSim (medium model, 1 ms steps; vision_medium.py). The package keeps the import
+# name ``axosim``, so this extra and ``axosim-demo`` (first generation) need separate environments.
+axosim-medium = [
+    "axosim @ git+https://github.com/Axym-Labs/axosim.git@7a65cafcea5f12f1a0632503b679ffe510a8d304",
+    "pandas==3.0.6",
+    "pyarrow==25.0.1",
+    "joblib==1.5.3",
+    "scikit-learn>=1.7,<2.0",
+    "umap-learn>=0.5.9,<0.6",
+]
 vision-reference = [
     "flyvis @ git+https://github.com/TuragaLab/flyvis.git@92b3845cc426dd309a1a0e1b3890156c42e14021",
 ]

@@ -15,7 +15,7 @@ import torch
 
 from .goodfire_tikz import _axis, _compile, _coordinates, _number
 from .natural_manifold import _retinal_coordinates, _sample_scene
-from .neural import DEFAULT_CHECKPOINT
+from .vision_axosim import DEFAULT_CHECKPOINT
 from .vision_axosim import AxoSimFlyVis
 
 
@@ -321,6 +321,9 @@ def run_experiment(
 ):
     config = Path(config)
     contract = json.loads(config.read_text())
+    if contract.get("runtime") == "medium":
+        return run_experiment_medium(config=config, root=root, output=output,
+                                     checkpoint=contract.get("checkpoint", checkpoint), device=device)
     manifold_contract = json.loads(Path(contract["natural_manifold_config"]).read_text())
     vision_contract = json.loads(Path(contract["vision_config"]).read_text())
     scored = json.loads(Path(contract["scored_summary"]).read_text())
@@ -529,6 +532,199 @@ def run_experiment(
     return summary
 
 
+def _medium_state_vectors(state, endogenous_index):
+    """Free recurrent state of the medium runtime, ``(batch, cells, components)``: the GRU state,
+    the synaptic filter traces and the propagated activity of every unclamped cell."""
+    batch = state["batch"]
+    n = state["activity"].shape[0]
+    hidden = state["hidden"][0][0].view(n, batch, -1)
+    traces = state["traces"].view(n, batch, -1)
+    activity = state["activity"].view(n, batch, 1)
+    values = torch.cat((hidden, traces, activity), dim=2).index_select(0, endogenous_index)
+    return values.transpose(0, 1)
+
+
+def run_experiment_medium(*, config, root, output, checkpoint, device="cuda"):
+    """The perturbation-and-return test of ``run_experiment`` on the 1 ms medium runtime.
+
+    The free state of a cell is its GRU state, its filter traces and its propagated activity.
+    The reference orbit is sampled every 4 ms (as the first-generation block clock); the control
+    and the ten perturbed continuations of a scene run as one batch from the same settled state,
+    and each distance sample is compared with the reference online.
+    """
+    from .vision_medium import AxoSimMediumFlyVis
+
+    config = Path(config)
+    contract = json.loads(config.read_text())
+    manifold_contract = json.loads(Path(contract["natural_manifold_config"]).read_text())
+    vision_contract = json.loads(Path(contract["vision_config"]).read_text())
+    scored = json.loads(Path(contract["scored_summary"]).read_text())
+    os.environ["FLYVIS_ROOT_DIR"] = str(Path(root).resolve())
+    from flyvis import results_dir
+    from flyvis.network import NetworkView
+
+    view = NetworkView(results_dir / vision_contract["flyvis_network"])
+    network = view.init_network("best")
+    selected = scored["selected"]
+    runtime = AxoSimMediumFlyVis(network, checkpoint=checkpoint, cell=selected["cell"],
+                                 edge_event_gain=selected["edge_event_gain"], device=device)
+    _, _, retinal_x, retinal_y = _retinal_coordinates(network)
+    scene_by_name = {scene["name"]: scene for scene in manifold_contract["scenes"]}
+    scenes = list(contract["scenes"])
+    amplitudes = np.asarray(contract["perturbation"]["amplitudes_in_orbit_standard_deviations"], dtype=np.float64)
+    seeds = np.asarray(contract["perturbation"]["seeds"], dtype=np.int64)
+    step_seconds = 0.001
+    phase_steps = round(float(contract.get("reference_phase_seconds", 0.004)) / step_seconds)
+    settling_steps = round(contract["settling_seconds"] / step_seconds)
+    reference_steps = round(contract["reference_orbit_seconds"] / step_seconds)
+    sample_seconds = float(contract["distance_sample_seconds"])
+    sample_steps = round(sample_seconds / step_seconds)
+    post_seconds = float(contract["post_perturbation_seconds"])
+    post_steps = round(post_seconds / step_seconds)
+    distance_times = np.arange(0, post_seconds + sample_seconds / 2, sample_seconds, dtype=np.float32)
+    distances = np.empty((len(amplitudes), len(scenes), len(seeds), len(distance_times)), dtype=np.float32)
+    control_distances = np.empty((len(scenes), len(distance_times)), dtype=np.float32)
+    endogenous_index = _endogenous_activity_index(runtime)
+    minimum_scale = float(contract["perturbation"]["minimum_component_scale"])
+    scene_metadata = []
+    started = time.monotonic()
+    parts = Path(output) / "scene-parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    for scene_index, scene_name in enumerate(scenes):
+        part = parts / f"{scene_index:02d}-{scene_name}.npz"
+        if part.exists():  # resume after an interrupted run
+            with np.load(part) as data:
+                control_distances[scene_index] = data["control"]
+                distances[:, scene_index] = data["perturbed"]
+            scene_metadata.append(json.loads((part.with_suffix(".json")).read_text()))
+            continue
+        print(f"scene: {scene_name}", flush=True)
+        frame = _scene_frame(scene_by_name[scene_name], manifold_contract, retinal_x, retinal_y)
+        frame_tensor = torch.as_tensor(frame, device=runtime.device)[None]
+        state = runtime.initial_recurrent_state(1)
+        phases = reference_steps // phase_steps
+        reference = None
+        phase = 0
+        for step in range(1, settling_steps + 1):
+            state = runtime.advance_ms(frame_tensor, state)
+            if step > settling_steps - reference_steps and (settling_steps - step) % phase_steps == 0:
+                values = _medium_state_vectors(state, endogenous_index)[0]
+                if reference is None:  # (phases, cells, components), about 5 GB for 125 phases
+                    reference = torch.empty((phases, *values.shape), device=runtime.device)
+                reference[phase] = values
+                phase += 1
+        if phase != phases:
+            raise RuntimeError("reference orbit phases do not tile the reference window")
+        # Mean and (unbiased) standard deviation of every component over cells and phases,
+        # accumulated per phase in float64 to avoid a second copy of the reference.
+        total = torch.zeros(reference.shape[-1], dtype=torch.float64, device=runtime.device)
+        squares = torch.zeros_like(total)
+        for values in reference:
+            total += values.double().sum(0)
+            squares += values.double().square().sum(0)
+        count = reference.shape[0] * reference.shape[1]
+        mean64 = total / count
+        variance = (squares - count * mean64.square()) / (count - 1)
+        mean = mean64.float()
+        scale = variance.clamp_min(0).sqrt().float().clamp_min(minimum_scale)
+        for values in reference:
+            values.sub_(mean).div_(scale)
+        reference = reference.view(phases, -1)
+        components = int(mean.numel())
+        hidden_width = state["hidden"][0].shape[-1]
+        branches = 1 + len(amplitudes) * len(seeds)
+        batch = runtime.expand_state(state, branches)
+        n = runtime.n_nodes
+        generator_shape = (len(endogenous_index), components - 1)
+        for amplitude_index, amplitude in enumerate(amplitudes):
+            for seed_index, seed in enumerate(seeds):
+                column = 1 + amplitude_index * len(seeds) + seed_index
+                generator = torch.Generator(device=runtime.device)
+                generator.manual_seed(int(seed))
+                hidden_noise = torch.randn(generator_shape, generator=generator, device=runtime.device)
+                activity_noise = torch.randn((len(endogenous_index), 1), generator=generator, device=runtime.device)
+                rows = endogenous_index * branches + column
+                hidden_scale, trace_scale = scale[:hidden_width], scale[hidden_width:components - 1]
+                batch["hidden"][0][0, rows] += hidden_noise[:, :hidden_width] * hidden_scale * float(amplitude)
+                batch["traces"][rows] += hidden_noise[:, hidden_width:] * trace_scale * float(amplitude)
+                batch["activity"][endogenous_index, column] += (
+                    activity_noise[:, 0] * scale[-1] * float(amplitude))
+
+        def measure(current):
+            values = ((_medium_state_vectors(current, endogenous_index) - mean) / scale).flatten(1)
+            return phase_insensitive_orbit_distance(values, reference).cpu().numpy()
+
+        series = [measure(batch)]
+        for step in range(1, post_steps + 1):
+            batch = runtime.advance_ms(frame_tensor.expand(branches, -1), batch)
+            if step % sample_steps == 0:
+                series.append(measure(batch))
+        series = np.stack(series, axis=1)  # (branches, samples)
+        control_distances[scene_index] = series[0]
+        distances[:, scene_index] = series[1:].reshape(len(amplitudes), len(seeds), -1)
+        scene_metadata.append({
+            "name": scene_name,
+            "retinal_frame_sha256": hashlib.sha256(frame.astype("<f4", copy=False).tobytes()).hexdigest(),
+            "component_scale_median": float(scale.median()),
+            "activity_component_scale": float(scale[-1]),
+            "reference_orbit_phases": int(reference.shape[0]),
+            "control_orbit_distance_median": float(np.median(control_distances[scene_index])),
+            "measured_initial_orbit_distance_range": [float(series[1:, 0].min()), float(series[1:, 0].max())],
+        })
+        print(json.dumps(scene_metadata[-1]), flush=True)
+        np.savez_compressed(part, control=control_distances[scene_index], perturbed=distances[:, scene_index])
+        part.with_suffix(".json").write_text(json.dumps(scene_metadata[-1]) + "\n")
+        del reference, batch, state
+        torch.cuda.empty_cache()
+    result = summarise_return(distances, control_distances, distance_times, scenes, amplitudes, seeds, contract)
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    distances_path = output / "limit-cycle-distances.npz"
+    np.savez_compressed(
+        distances_path, time_seconds=distance_times, perturbation_orbit_distance=distances,
+        control_orbit_distance=control_distances, scenes=np.asarray(scenes),
+        amplitudes_in_orbit_standard_deviations=amplitudes, seeds=seeds)
+    summary = {
+        "status": "complete",
+        "passed": result["passed"],
+        "hypothesis": "small displacements of the complete recurrent state return to the same phase-insensitive periodic orbit under constant visual input",
+        "interpretation": ("supported local numerical limit-cycle attractor in the substituted model" if result["passed"]
+                           else "the preregistered local limit-cycle gate was not met"),
+        "claim_boundary": "local numerical attraction under six constant visual inputs in the frozen substituted AxoSim medium/FlyVis circuit; not calibrated fly physiology or a biologically delivered perturbation",
+        "config_sha256": _sha256(config),
+        "checkpoint_sha256": _sha256(checkpoint),
+        "graph": scored["graph"],
+        "selected": selected,
+        "state_space": {
+            "cells": runtime.n_nodes,
+            "clamped_input_cells": int(runtime.n_nodes - len(endogenous_index)),
+            "unclamped_recurrent_cells": int(len(endogenous_index)),
+            "hidden_components_per_recurrent_cell": int(components - 1),
+            "hidden_components": "GRU state and synaptic filter traces",
+            "activity_components_per_recurrent_cell": 1,
+            "full_recurrent_dimensions": int(len(endogenous_index) * components),
+            "distance": "minimum standardized RMS distance to any 4-ms reference-orbit phase",
+        },
+        "conditions": {
+            "scenes": scene_metadata,
+            "settling_seconds": contract["settling_seconds"],
+            "reference_orbit_seconds": contract["reference_orbit_seconds"],
+            "post_perturbation_seconds": post_seconds,
+            "distance_sample_seconds": sample_seconds,
+            "amplitudes_in_orbit_standard_deviations": amplitudes.tolist(),
+            "seeds": seeds.tolist(),
+        },
+        "return_test": result,
+        "runtime_wall_seconds_this_session": time.monotonic() - started,
+        "distances_file": distances_path.name,
+        "distances_sha256": _sha256(distances_path),
+    }
+    (output / "limit-cycle-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary["return_test"]["by_amplitude"], indent=2), flush=True)
+    print(f"passed: {summary['passed']}", flush=True)
+    return summary
+
+
 def analyse_recording(*, config, distances, summary):
     """Recompute the frozen return gate from persisted orbit distances."""
     contract = json.loads(Path(config).read_text())
@@ -651,8 +847,8 @@ def render_figure(*, summary, distances, output):
     )
     body = "\n".join(
         [
-            r"\definecolor{Axym}{HTML}{3F21B6}",
-            r"\definecolor{AxymLight}{HTML}{8C7AD3}",
+            r"\definecolor{Axym}{HTML}{3F007D}",
+            r"\definecolor{AxymLight}{HTML}{9E9AC8}",
             r"\fill[white] (0,0) rectangle (1600,740);",
             left,
             right,

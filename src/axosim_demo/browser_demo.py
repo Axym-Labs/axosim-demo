@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .neural import DEFAULT_CHECKPOINT
+from .vision_axosim import DEFAULT_CHECKPOINT
 from .vision_axosim import AxoSimFlyVis
 
 ROOT = Path(__file__).resolve().parents[2]

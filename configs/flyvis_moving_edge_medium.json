@@ -1,0 +1,91 @@
+{
+  "scope": "Frozen AxoSim medium substitution in the pinned FlyVis moving-edge circuit, graph propagated every ms",
+  "flyvis_commit": "92b3845cc426dd309a1a0e1b3890156c42e14021",
+  "flyvis_network": "flow/0000/000",
+  "pretrained_archive_sha256": "71c78d4070556a536b13b23ee3139cd2788aa2a9d07d430a223b4edead281db1",
+  "protocol": {
+    "offsets": [
+      -10,
+      11
+    ],
+    "intensities": [
+      0,
+      1
+    ],
+    "speeds": [
+      19
+    ],
+    "height": 80,
+    "post_pad_mode": "continue",
+    "t_pre": 1.0,
+    "t_post": 1.0,
+    "source_dt_seconds": 0.005,
+    "axosim_dt_seconds": 0.001,
+    "angles_deg": [
+      0,
+      30,
+      60,
+      90,
+      120,
+      150,
+      180,
+      210,
+      240,
+      270,
+      300,
+      330
+    ],
+    "training_angles_deg": [
+      0,
+      60,
+      120,
+      180,
+      240,
+      300
+    ],
+    "held_out_angles_deg": [
+      30,
+      90,
+      150,
+      210,
+      270,
+      330
+    ]
+  },
+  "calibration": {
+    "cells": [
+      "neuronio_hay_cell1",
+      "specimen_471129934",
+      "specimen_485574832",
+      "specimen_314822529",
+      "specimen_473601979",
+      "specimen_480169178",
+      "specimen_476048909",
+      "specimen_480351780",
+      "specimen_484559000",
+      "specimen_478586295",
+      "specimen_468120757",
+      "specimen_314831019"
+    ],
+    "edge_event_gains": [
+      0.125,
+      0.25,
+      0.5,
+      1.0,
+      2.0,
+      4.0,
+      8.0
+    ],
+    "selection_metric": "mean Pearson correlation to FlyVis peak tuning over T4a-d light edges and T5a-d dark edges on training angles",
+    "first_generation_selection": "morphology index 1 (specimen_487664663) at gain 4.0; that cell is not in the medium model, so every trained cell of the medium model enters the same grid"
+  },
+  "control_seed": 20260930,
+  "video_gate": {
+    "minimum_mean_held_out_t4_t5_correlation": 0.0,
+    "maximum_t4c_preferred_direction_error_deg": 30.0,
+    "requires_spatial_control_reduction": true
+  },
+  "axosim_checkpoint_sha256": "0c359c29ef03387c034e5ec8aaea4b1585df854aa6a9524ed724d070759e87ad",
+  "axosim_model": "AxoSim medium (second generation), runs/second-iteration/full/medium/model.pt",
+  "input_mapping": "signed input gain * sum_e w_e * activity_source as expected events per ms: positive part on the 639 excitatory, negative part on the 639 inhibitory site channels, uniform over sites; expected site-row sum through the summed-input path; transmitted activity = (V_mV + 67.7) / 10, retinal input cells clamped to luminance"
+}

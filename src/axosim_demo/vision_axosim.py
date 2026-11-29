@@ -11,10 +11,11 @@ import time
 import numpy as np
 import torch
 
-from axosim.checkpoint import load_checkpoint
-
-from .neural import CHECKPOINT_SHA256, DEFAULT_CHECKPOINT
 from .vision_reference import PRETRAINED_ZIP_SHA256, _sha256
+
+# The first-generation checkpoint and package are imported where they are used, so that the
+# protocol helpers here also serve the second-generation adapter (vision_medium.py).
+DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[2] / "data/checkpoints/axosim-lite-t24-s8.pt"
 
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs/flyvis_moving_edge.json"
@@ -91,6 +92,10 @@ class AxoSimFlyVis:
         device,
         target_override=None,
     ):
+        from axosim.checkpoint import load_checkpoint
+
+        from .neural import CHECKPOINT_SHA256
+
         checkpoint = Path(checkpoint)
         if _sha256(checkpoint) != CHECKPOINT_SHA256:
             raise ValueError("AxoSim checkpoint differs from the frozen protocol")
