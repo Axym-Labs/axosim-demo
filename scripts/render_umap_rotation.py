@@ -12,7 +12,8 @@ projected points, so they track the cluster as it rotates. In the raw panel no
 label grouping passes, so a few individual photographs (each photograph's 12
 motion directions) are marked instead.
 
-Outputs: MP4 (H.264), WebM (VP9), poster PNG, contact sheet, discernibility.json.
+Outputs: MP4 (H.264), WebM (VP9), poster PNG, contact sheet, discernibility.json;
+with --preview --learned-still, the learned panel alone at its clearest frame.
 
 Example:
     .venv/bin/python scripts/render_umap_rotation.py \
@@ -720,6 +721,30 @@ def render(args):
         if all(times[f] >= s["t_in"] + fade and times[f] <= s["t_out"] for s in specs)
     ]
     poster_frame = full[np.argmin(np.abs(azimuths[full] % 360 - args.poster_azimuth))]
+    if args.learned_still and left_cats:
+        # Clearest view of the learned panel: the fully labelled frame whose
+        # worst sector oval is purest (fraction of points inside the oval
+        # that belong to the sector), at the video's elevation.
+        def worst_purity(f):
+            rot = projections[f][0][0]
+            p2 = learned @ rot[:2].T
+            values = []
+            for c in left_cats:
+                member = left_labels == c
+                mean, cov = projected_ellipse(learned, member, rot)
+                hit = inside(p2, mean, cov)
+                values.append((hit & member).sum() / max(hit.sum(), 1))
+            return min(values)
+
+        purity = np.array([worst_purity(f) for f in full])
+        poster_frame = full[int(np.argmax(purity))]
+        disc["learned_still"] = {
+            "rule": "fully labelled frame maximising the minimum sector-oval purity",
+            "azimuth_deg": float(azimuths[poster_frame] % 360),
+            "elevation_deg": args.elevation,
+            "min_sector_purity": float(purity.max()),
+        }
+        (out / "discernibility.json").write_text(json.dumps(disc, indent=2) + "\n")
     todo = range(frames)
     if args.preview:
         todo = sorted(set(sheet_frames.tolist()) | {poster_frame})
@@ -820,6 +845,10 @@ def render(args):
 
     # ---- poster (all ovals fully shown), contact sheet, videos
     shutil.copy(frame_dir / f"{poster_frame:04d}.png", out / "umap-rotation-poster.png")
+    if args.learned_still:  # the learned panel alone, without the raw-voltage half
+        Image.open(frame_dir / f"{poster_frame:04d}.png").convert("RGB").crop(
+            (0, 0, W // 2, H)
+        ).save(out / "learned-subspace-3d.png")
     thumbs = [
         Image.open(frame_dir / f"{f:04d}.png").convert("RGB") for f in sheet_frames
     ]
@@ -959,6 +988,11 @@ def main():
     parser.add_argument("--keep-frames", action="store_true")
     parser.add_argument(
         "--preview", action="store_true", help="contact sheet + poster only"
+    )
+    parser.add_argument(
+        "--learned-still",
+        action="store_true",
+        help="with --preview: also save the learned panel alone at its clearest frame",
     )
     render(parser.parse_args())
 
