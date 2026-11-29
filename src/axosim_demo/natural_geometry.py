@@ -431,6 +431,12 @@ def _record_voltages_batched(contract, config_path, manifest_path, manifest, loa
     rows = manifest["rows"]
     scored_rows = [i for i, row in enumerate(rows) if row["evaluation_split"] != "display-only"]
     display_rows = [i for i, row in enumerate(rows) if row["evaluation_split"] == "display-only"]
+    # Round-robin over the image sources, so that a partial display set stays balanced.
+    by_source = {}
+    for i in display_rows:
+        by_source.setdefault(rows[i]["source"], []).append(i)
+    display_rows = [i for group in zip(*by_source.values()) for i in group] + [
+        i for i in display_rows if i not in set(j for group in zip(*by_source.values()) for j in group)]
     if max_display_images is not None:
         display_rows = display_rows[: int(max_display_images)]
     started = time.monotonic()

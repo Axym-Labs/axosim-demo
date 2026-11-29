@@ -93,10 +93,10 @@ def load(data_dir, points):
     image = np.repeat(np.arange(len(rows)), len(angles))
     direction = np.tile(angles, len(rows))
     recording = data_dir / "axosim-optic-flow-voltage.npz"
-    if recording.exists():
+    if recording.exists():  # a recording may cover only part of the manifest
         with np.load(recording) as rec:
-            assert np.array_equal(rec["image_index"], image)
-            assert np.array_equal(rec["direction_degrees"], direction)
+            image = rec["image_index"].astype(np.int64)
+            direction = rec["direction_degrees"].astype(np.int64)
     assert len(image) == len(learned) == len(raw)
     keep = sample_indices(len(image), points, 44)  # 44 = Fig. 8 / raw 3D sample
     source = np.array([rows[i]["source"] for i in image])
@@ -444,10 +444,12 @@ def render(args):
     ]
     # Finest fully discernible set, unless a coarser passing set is requested
     # for readability.
-    left_kind = args.learned_set if args.learned_set in passing else passing[0]
-    left_labels = candidates[left_kind]
+    # With no fully discernible set, the learned panel gets no ovals.
+    left_kind = (args.learned_set if args.learned_set in passing else passing[0]) if passing else None
+    left_labels = candidates[left_kind] if left_kind else direction
     disc["learned_subspace"]["fully_discernible_sets"] = passing
-    left_cats = [int(c) for c, s in learned_sets[left_kind].items() if s["discernible"]]
+    left_cats = ([int(c) for c, s in learned_sets[left_kind].items() if s["discernible"]]
+                 if left_kind else [])
     raw_sets = disc["raw_voltage"]
     right_group = [
         (kind, c)
