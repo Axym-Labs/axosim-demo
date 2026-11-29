@@ -49,7 +49,7 @@ uv pip install --python .venv-medium/bin/python --no-deps -e . -e data/deps/flyv
 cp /path/to/small/model.pt data/checkpoints/axosim-small.pt     # SHA-256 563cbad0…c36a
 ```
 
-`axosim` is pinned to commit `7a65caf` of the private `Axym-Labs/axosim` repository (`axosim-medium` extra in `pyproject.toml`, which serves both second-generation models). The graph is propagated every millisecond: each cell transmits `(V_mV + 67.7) / 10`, and the signed input of a target is read as the expected number of excitatory (positive part) or inhibitory (negative part) events per millisecond, spread uniformly over its 639 sites and fed through the model's summed-input path.
+`axosim` is pinned to the PyPI release 0.2.0 (`axosim-medium` extra in `pyproject.toml`, which serves both second-generation models; it needs its own environment, because the first-generation package has the same import name). The graph is propagated every millisecond: each cell transmits `(V_mV + 67.7) / 10`, and the signed input of a target is read as the expected number of excitatory (positive part) or inhibitory (negative part) events per millisecond, spread uniformly over its 639 sites and fed through the model's summed-input path.
 
 ```bash
 PY=.venv-medium/bin/python

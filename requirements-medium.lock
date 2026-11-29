@@ -1,6 +1,6 @@
 # Environment of the second-generation (AxoSim medium) runs: .venv-medium
 # uv pip install -r requirements-medium.lock && uv pip install --no-deps -e . -e data/deps/flyvis-src
-axosim @ git+https://github.com/Axym-Labs/axosim.git@7a65cafcea5f12f1a0632503b679ffe510a8d304
+axosim==0.2.0
 absl-py==2.5.0
 antlr4-python3-runtime==4.9.3
 asttokens==3.0.2
