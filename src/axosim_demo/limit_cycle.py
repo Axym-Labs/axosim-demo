@@ -634,7 +634,6 @@ def run_experiment_medium(*, config, root, output, checkpoint, device="cuda"):
         hidden_width = state["hidden"][0].shape[-1]
         branches = 1 + len(amplitudes) * len(seeds)
         batch = runtime.expand_state(state, branches)
-        n = runtime.n_nodes
         generator_shape = (len(endogenous_index), components - 1)
         for amplitude_index, amplitude in enumerate(amplitudes):
             for seed_index, seed in enumerate(seeds):
@@ -650,15 +649,15 @@ def run_experiment_medium(*, config, root, output, checkpoint, device="cuda"):
                 batch["activity"][endogenous_index, column] += (
                     activity_noise[:, 0] * scale[-1] * float(amplitude))
 
-        def measure(current):
+        def measure(current, orbit):
             values = ((_medium_state_vectors(current, endogenous_index) - mean) / scale).flatten(1)
-            return phase_insensitive_orbit_distance(values, reference).cpu().numpy()
+            return phase_insensitive_orbit_distance(values, orbit).cpu().numpy()
 
-        series = [measure(batch)]
+        series = [measure(batch, reference)]
         for step in range(1, post_steps + 1):
             batch = runtime.advance_ms(frame_tensor.expand(branches, -1), batch)
             if step % sample_steps == 0:
-                series.append(measure(batch))
+                series.append(measure(batch, reference))
         series = np.stack(series, axis=1)  # (branches, samples)
         control_distances[scene_index] = series[0]
         distances[:, scene_index] = series[1:].reshape(len(amplitudes), len(seeds), -1)
