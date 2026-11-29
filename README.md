@@ -68,6 +68,20 @@ $PY -m axosim_demo.motion_readouts analyze --edge data/motion_readouts_small --n
 $PY -m axosim_demo.motion_readouts held --device cuda && $PY -m axosim_demo.motion_readouts held-summary
 ```
 
+The [interactive connectome demo](https://axym.org/work/axosim-connectome-demo/) runs the same small-model circuit in the browser (WebGPU). Because every cell is the same trained cell driven by two scalars per millisecond, its site rows, cell embedding and layer-norm affine maps fold into a few fixed matrices (`browser_small.fold_small`); a fused CUDA kernel (`small_kernel`, built with `torch.utils.cpp_extension`, which needs `nvcc` and `ninja`) runs the database with the same arithmetic as the browser's WGSL kernel. Contract: [`configs/browser_demo_small.json`](configs/browser_demo_small.json).
+
+```bash
+$PY -m axosim_demo.browser_small verify --output data/demo-work-small/verify-folding.json
+$PY -m axosim_demo.browser_small export --output data/demo-work-small/site
+$PY -m axosim_demo.demo_small fit-latent --db data/demo-image-db --work data/demo-work-small --manifest data/demo-work/manifest-20k.jsonl
+$PY -m axosim_demo.demo_small run-videos --work data/demo-work-small
+$PY -m axosim_demo.demo_small run-db --db data/demo-image-db --work data/demo-work-small --manifest data/demo-work/manifest-20k.jsonl \
+  --first-ids data/demo-image-db/fallback/ids.json --perturbed-images 1000
+$PY -m axosim_demo.demo_small finalize --work data/demo-work-small --db data/demo-image-db --site data/demo-work-small/site \
+  --hub data/demo-work-small/hub --fallback-ids data/demo-image-db/fallback/ids.json
+$PY -m axosim_demo.demo_small test-vectors --output data/demo-work-small/test-vectors
+```
+
 ### First-generation model (AxoSim-Lite)
 
 Use Python 3.12 on Linux:

@@ -594,8 +594,9 @@ def export_video_paths(work, output, clips, *, neighbors=10):
     return blocks
 
 
-def export_site(work, output, *, clips=None):
+def export_site(work, output, *, clips=None, reference=None):
     """Bundled site assets: latent, state cloud, reference statistics, preset lattices."""
+    reference = reference_quantiles if reference is None else reference
     output = Path(output)
     export_latent(work, output)
     cloud = np.load(Path(work) / "state-cloud.npz")
@@ -611,7 +612,7 @@ def export_site(work, output, *, clips=None):
         ],
         meta={"video_ids": cloud["video_ids"].tolist()},
     )
-    (output / "reference-stats.json").write_text(json.dumps(reference_quantiles(work), separators=(",", ":")))
+    (output / "reference-stats.json").write_text(json.dumps(reference(work), separators=(",", ":")))
     if clips is not None:
         videos = output / "videos"
         videos.mkdir(parents=True, exist_ok=True)
