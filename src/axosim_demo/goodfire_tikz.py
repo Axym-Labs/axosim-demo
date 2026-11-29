@@ -256,48 +256,44 @@ def _render_tree(manifest, output):
 
 
 def _render_sampling(manifest, output):
+    """Stimulus timeline and the two readouts: the scored time course and the raw final window."""
     count = len(manifest["rows"])
+    left, right, total_ms, onset_ms = 340, 1985, 320, 80
+
+    def x(ms):
+        return left + (right - left) * ms / total_ms
+
     pieces = ["\\fill[white] (0,0) rectangle (2592,950);\n"]
     pieces += [
-        r"\node[font=\sffamily\fontsize{30}{35}\selectfont,text=Ink] at (1300,885) {Move natural images across the retina and get activations};",
-        r"\node[font=\sffamily\fontsize{27}{32}\selectfont,text=Ink] at (1360,520) {Average over the final 120 ms of each response};",
+        r"\node[font=\sffamily\fontsize{30}{35}\selectfont,text=Ink] at (1160,895) {Move natural images across the retina and record T4/T5 cells and their inputs};",
         r"\node[font=\sffamily\fontsize{30}{35}\selectfont,text=Ink,align=center] at (2350,882) {Image-direction\\embedding vectors};",
+        rf"\node[font=\sffamily\fontsize{{22}}{{26}}\selectfont,text=Ink,align=center] at ({_number(x(200))},552) {{Scored readout: each cell scaled by its spread over the 12 directions,\\mean and SD per cell type in six 40 ms bins after motion onset}};",
     ]
-    for y, label, windows, angle in (
-        (740, "Image 1", (620, 965, 1420), 22),
-        (450, "Image 2", (540, 1110, 1820), 140),
-        (160, f"Image {count}", (670, 1260, 1700), 228),
-    ):
-        pieces.append(
-            rf"\node[anchor=east,font=\sffamily\fontsize{{30}}{{35}}\selectfont,text=Ink] at (240,{y}) {{{label}}};"
-        )
-        pieces.append(
-            rf"\filldraw[fill=blue!20,draw=gray!75,line width=.7pt] (340,{y - 16}) rectangle (1985,{y + 16});"
-        )
-        for x in windows:
+    for y, label, angle in ((735, "Image 1", 22), (420, "Image 2", 140), (140, f"Image {count}", 228)):
+        pieces.append(rf"\node[anchor=east,font=\sffamily\fontsize{{30}}{{35}}\selectfont,text=Ink] at (240,{y}) {{{label}}};")
+        pieces.append(rf"\filldraw[fill=gray!12,draw=gray!75,line width=.7pt] ({left},{y - 16}) rectangle ({_number(x(onset_ms))},{y + 16});")
+        pieces.append(rf"\filldraw[fill=blue!20,draw=gray!75,line width=.7pt] ({_number(x(onset_ms))},{y - 16}) rectangle ({right},{y + 16});")
+        for start in range(onset_ms, total_ms, 40):
             pieces.append(
-                rf"\filldraw[fill=orange!12,draw=GoodOrange,line width=2.2pt,rounded corners=2pt] ({x},{y - 21}) rectangle ({x + 145},{y + 21});"
+                rf"\filldraw[fill=orange!12,draw=GoodOrange,line width=2.2pt,rounded corners=2pt] ({_number(x(start) + 5)},{y - 21}) rectangle ({_number(x(start + 40) - 5)},{y + 21});"
             )
+        pieces.append(
+            rf"\draw[GoodBlue,line width=2pt,densely dashed,rounded corners=3pt] ({_number(x(200))},{y - 33}) rectangle ({_number(x(320))},{y + 33});"
+        )
         rad = math.radians(angle)
         ex, ey = 2260 + 120 * math.cos(rad), y + 105 * math.sin(rad)
         pieces.append(rf"\fill[GoodGreen] (2260,{y}) circle (10pt);")
-        pieces.append(
-            rf"\draw[-{{Stealth[length=18pt,width=12pt]}},GoodGreen,line width=4pt] (2260,{y}) -- ({_number(ex)},{_number(ey)});"
-        )
-    pieces.append(
-        r"\node[font=\sffamily\fontsize{24}{26}\selectfont,text=Ink] at (180,305) {$\vdots$};"
-    )
-    pieces.append(
-        r"\draw[decorate,decoration={brace,amplitude=9pt,mirror},line width=1.3pt] (610,600) -- (1950,600);"
-    )
-    return _compile(
-        output,
-        "sampling_and_averaging.png",
-        2592,
-        950,
-        "\n".join(pieces),
-        transparent=True,
-    )
+        pieces.append(rf"\draw[-{{Stealth[length=18pt,width=12pt]}},GoodGreen,line width=4pt] (2260,{y}) -- ({_number(ex)},{_number(ey)});")
+    pieces += [
+        r"\node[font=\sffamily\fontsize{24}{26}\selectfont,text=Ink] at (180,280) {$\vdots$};",
+        rf"\draw[decorate,decoration={{brace,amplitude=9pt,mirror}},line width=1.3pt] ({_number(x(onset_ms))},620) -- ({right},620);",
+        rf"\node[anchor=south,font=\sffamily\fontsize{{20}}{{24}}\selectfont,text=GoodBlue] at ({_number(x(260))},785) {{Raw displays: final 120 ms}};",
+        rf"\node[anchor=south,font=\sffamily\fontsize{{20}}{{24}}\selectfont,text=Muted] at ({_number(x(40))},785) {{gray}};",
+    ]
+    for ms, text in ((0, "0"), (onset_ms, "80 ms: motion onset"), (total_ms, "320 ms")):
+        pieces.append(rf"\draw[Muted,line width=1pt] ({_number(x(ms))},95) -- ({_number(x(ms))},110);")
+        pieces.append(rf"\node[anchor=north,font=\sffamily\fontsize{{20}}{{24}}\selectfont,text=Muted] at ({_number(x(ms))},90) {{{text}}};")
+    return _compile(output, "sampling_and_averaging.png", 2592, 950, "\n".join(pieces), transparent=True)
 
 
 def _render_raw_umaps(manifest, recording, analysis, output):
