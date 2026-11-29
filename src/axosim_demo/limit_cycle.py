@@ -603,32 +603,36 @@ def run_experiment_medium(*, config, root, output, checkpoint, device="cuda"):
         frame_tensor = torch.as_tensor(frame, device=runtime.device)[None]
         state = runtime.initial_recurrent_state(1)
         phases = reference_steps // phase_steps
-        reference = None
+        phase_values = {}
+        # (phases, cells, components): the raw orbit in float32 would take about 5 GB on the shared
+        # GPU, so it is kept in float16 (relative rounding 5e-4 per component, which averages out of
+        # a 10-million-component RMS distance) and every distance is accumulated in float32.
+        components_per_cell = 2 * runtime.core.model.config.width + 1
+        reference = torch.empty((phases, len(endogenous_index), components_per_cell),
+                                dtype=torch.float16, device=runtime.device)
         phase = 0
         for step in range(1, settling_steps + 1):
             state = runtime.advance_ms(frame_tensor, state)
             if step > settling_steps - reference_steps and (settling_steps - step) % phase_steps == 0:
                 values = _medium_state_vectors(state, endogenous_index)[0]
-                if reference is None:  # (phases, cells, components), about 5 GB for 125 phases
-                    reference = torch.empty((phases, *values.shape), device=runtime.device)
-                reference[phase] = values
+                if values.shape[-1] != components_per_cell:
+                    raise RuntimeError("unexpected medium state layout")
+                phase_values[phase] = values.double().sum(0), values.double().square().sum(0)
+                reference[phase] = values.half()
                 phase += 1
         if phase != phases:
             raise RuntimeError("reference orbit phases do not tile the reference window")
-        # Mean and (unbiased) standard deviation of every component over cells and phases,
-        # accumulated per phase in float64 to avoid a second copy of the reference.
-        total = torch.zeros(reference.shape[-1], dtype=torch.float64, device=runtime.device)
-        squares = torch.zeros_like(total)
-        for values in reference:
-            total += values.double().sum(0)
-            squares += values.double().square().sum(0)
+        # Mean and (unbiased) standard deviation of every component over cells and phases, from the
+        # float32 states before rounding.
+        total = sum(item[0] for item in phase_values.values())
+        squares = sum(item[1] for item in phase_values.values())
         count = reference.shape[0] * reference.shape[1]
         mean64 = total / count
         variance = (squares - count * mean64.square()) / (count - 1)
         mean = mean64.float()
         scale = variance.clamp_min(0).sqrt().float().clamp_min(minimum_scale)
         for values in reference:
-            values.sub_(mean).div_(scale)
+            values.copy_(((values.float() - mean) / scale).half())
         reference = reference.view(phases, -1)
         components = int(mean.numel())
         hidden_width = state["hidden"][0].shape[-1]
@@ -649,9 +653,20 @@ def run_experiment_medium(*, config, root, output, checkpoint, device="cuda"):
                 batch["activity"][endogenous_index, column] += (
                     activity_noise[:, 0] * scale[-1] * float(amplitude))
 
-        def measure(current, orbit):
+        def measure(current, orbit, chunk=8):
+            """Minimum standardized RMS distance to any orbit phase (float16 orbit, float32 sums)."""
             values = ((_medium_state_vectors(current, endogenous_index) - mean) / scale).flatten(1)
-            return phase_insensitive_orbit_distance(values, orbit).cpu().numpy()
+            dimensions = values.shape[1]
+            values_norm = values.square().sum(1) / dimensions
+            best = None
+            for first in range(0, len(orbit), chunk):
+                block = orbit[first:first + chunk].float()
+                squared = values_norm[:, None] + block.square().sum(1)[None] / dimensions
+                squared = squared - 2 * (values @ block.T) / dimensions
+                low = squared.clamp_min(0).min(1).values
+                best = low if best is None else torch.minimum(best, low)
+                del block
+            return best.sqrt().cpu().numpy()
 
         series = [measure(batch, reference)]
         for step in range(1, post_steps + 1):

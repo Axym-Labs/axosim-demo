@@ -220,7 +220,7 @@ class AxoSimMediumFlyVis:
         source = network._source_indices.detach().cpu().long()
         target = (
             network._target_indices.detach().cpu().long() if target_override is None
-            else torch.as_tensor(np.asarray(target_override), dtype=torch.long)
+            else torch.as_tensor(np.asarray(target_override), dtype=torch.long, device="cpu")
         )
         weight = network._param_api().edges.weight.detach().cpu().float()
         self.weight_matrix = torch.sparse_coo_tensor(
@@ -426,7 +426,7 @@ def run_moving_edge_protocol(*, config, root, output, checkpoint=DEFAULT_CHECKPO
         if cells is not None and cell not in cells:
             continue
         for gain in calibration["edge_event_gains"]:
-            if (cell, gain) in done:
+            if (cell, gain) in done or (cell, gain) in finished():
                 continue
             t0 = time.monotonic()
             runtime = AxoSimMediumFlyVis(network, checkpoint=checkpoint, cell=cell, edge_event_gain=gain,
