@@ -148,6 +148,24 @@ def _stratified(rows, count, seed):
     return sorted(rng.choice(chosen, size=min(count, len(chosen)), replace=False).tolist())
 
 
+def tau_reference_sample(rows, size, seed):
+    """Ids of a proportional category-stratified random sample: each category contributes in proportion
+    to its share of ``rows`` (largest remainders), drawn uniformly within the category."""
+    rng = np.random.default_rng(seed)
+    by_category = {}
+    for row in rows:
+        by_category.setdefault(row["category"], []).append(row["id"])
+    names = sorted(by_category)
+    exact = np.array([size * len(by_category[name]) / len(rows) for name in names])
+    counts = np.floor(exact).astype(int)
+    for index in np.argsort(-(exact - counts))[: size - counts.sum()]:
+        counts[index] += 1
+    chosen = []
+    for name, count in zip(names, counts, strict=True):
+        chosen.extend(rng.choice(sorted(by_category[name]), size=count, replace=False).tolist())
+    return sorted(chosen), {name: int(count) for name, count in zip(names, counts, strict=True)}
+
+
 def fit_latent(db, work, *, config=DEFAULT_CONFIG, batch=96, manifest=None):
     """Pass 1: standardization, principal components and density reference (as ``demo_database``)."""
     runner = SmallRunner(config=config)
@@ -201,25 +219,33 @@ def fit_latent(db, work, *, config=DEFAULT_CONFIG, batch=96, manifest=None):
 
 
 def run_database(db, work, *, config=DEFAULT_CONFIG, manifest=None, perturbed_images=1000, hold_batch=96,
-                 perturbation_batch=14, chunk=768, seed=7, budget_seconds=None, first_ids=None):
+                 perturbation_batch=14, chunk=768, seed=7, budget_seconds=None, first_ids=None, tau_reference=None):
     """Pass 2: hold statistics for every image of the manifest; the perturbation test for a stratified
-    subset of ``perturbed_images``. Images listed in ``first_ids`` (e.g. the bundled fallback set) run
-    first, the rest in id order. Resumable: images already in a chunk are skipped. With
-    ``budget_seconds`` the pass stops after the chunk that exceeds it, leaving a random subset."""
+    subset of ``perturbed_images``, or for the ids of ``tau_reference`` (a ``tau-reference`` JSON). Images
+    listed in ``first_ids`` (e.g. the bundled fallback set) run first, the rest in id order. Resumable:
+    images already in a chunk are skipped, except tau-reference images that ran only the hold, which run
+    again with the perturbation test (the simulated hold is bitwise the same; its statistics differ only
+    by float rounding of the batched reductions, at most 2e-5 relative).
+    With ``budget_seconds`` the pass stops after the chunk that exceeds it, leaving a random subset."""
     runner = SmallRunner(config=config)
     latent, density = base.load_latent(work, runner.device)
     density["k"] = runner.contract["latent"]["density_neighbors"]
     rows = base.read_manifest(db, manifest)
-    perturbed = set(rows[i]["id"] for i in _stratified(rows, perturbed_images, seed))
+    if tau_reference is not None:
+        perturbed = set(json.loads(Path(tau_reference).read_text())["ids"])
+    else:
+        perturbed = set(rows[i]["id"] for i in _stratified(rows, perturbed_images, seed))
     if first_ids is not None:
         first = set(first_ids)
         rows = [row for row in rows if row["id"] in first] + [row for row in rows if row["id"] not in first]
     out = Path(work) / "chunks"
     out.mkdir(parents=True, exist_ok=True)
-    done_ids = set()
+    done_ids, done_perturbed = set(), set()
     for path in out.glob("*.npz"):
-        done_ids.update(np.load(path)["ids"].tolist())
-    rows = [row for row in rows if row["id"] not in done_ids]
+        part = np.load(path)
+        done_ids.update(part["ids"].tolist())
+        done_perturbed.update(part["ids"][part["perturbed"].astype(bool)].tolist())
+    rows = [row for row in rows if row["id"] not in done_ids or (row["id"] in perturbed and row["id"] not in done_perturbed)]
     seeds = len(runner.protocol["perturbation"]["seeds"])
     started = time.monotonic()
     total = 0
@@ -250,6 +276,8 @@ def run_database(db, work, *, config=DEFAULT_CONFIG, manifest=None, perturbed_im
                 del hold, stats
         ids = [row["id"] for row in part]
         path = out / f"{ids[0]}-{len(ids)}.npz"
+        while path.exists():  # never overwrite an earlier chunk
+            path = path.with_name(path.stem + "-b.npz")
         np.savez(path, ids=np.asarray(ids),
                  **{key: np.stack([results[i][key] for i in ids]) for key in (*STAT_KEYS, "descriptor", "perturbed")})
         total += len(ids)
@@ -258,7 +286,19 @@ def run_database(db, work, *, config=DEFAULT_CONFIG, manifest=None, perturbed_im
         if budget_seconds is not None and elapsed > budget_seconds:
             print("budget reached; stopping after this chunk", flush=True)
             break
-    return base.merge_chunks(work)
+    return merge_chunks(work)
+
+
+def merge_chunks(work):
+    """``demo_database.merge_chunks`` where a perturbed row of an image replaces its hold-only row."""
+    parts = [np.load(path) for path in sorted((Path(work) / "chunks").glob("*.npz"))]
+    merged = {key: np.concatenate([part[key] for part in parts]) for key in parts[0].files}
+    order = np.lexsort((~merged["perturbed"].astype(bool), merged["ids"]))
+    ids = merged["ids"][order]
+    keep = order[np.r_[True, ids[1:] != ids[:-1]]]
+    merged = {key: value[keep] for key, value in merged.items()}
+    np.savez(Path(work) / "database-stats.npz", **merged)
+    return {"images": len(merged["ids"]), "stable_fraction": float(merged["stable_orbit"].mean())}
 
 
 def video_ms(frames, fps, seconds):
@@ -303,6 +343,9 @@ def reference_quantiles(work):
     stats = np.load(Path(work) / "database-stats.npz")
     stable = stats["stable_orbit"].astype(bool)
     tested = stable & stats["perturbed"].astype(bool)
+    sample = Path(work) / "tau-reference.json"
+    if sample.exists():  # only the representative sample, not earlier perturbed images outside it
+        tested &= np.isin(stats["ids"], json.loads(sample.read_text())["ids"])
     q = np.linspace(0, 1, 1001)
     quantiles = {key: np.quantile(stats[key].astype(np.float64), q).tolist()
                  for key in ("latent_speed", "path_density_percentile")}
@@ -373,7 +416,7 @@ def finalize(work, db, site, hub, *, config=DEFAULT_CONFIG, fallback_ids=None):
     (``site``: latent, state cloud, reference statistics, preset trajectories, bundled fallback database)
     and the Hub dataset index (``hub/db``)."""
     work, db, site, hub = Path(work), Path(db), Path(site), Path(hub)
-    merged = base.merge_chunks(work)
+    merged = merge_chunks(work)
     umaps = base.fit_umaps(work, config=config)
     latent_images = json.loads((work / "latent-summary.json").read_text())["images"]
 
@@ -402,6 +445,13 @@ def main():
     run.add_argument("--chunk", type=int, default=768)
     run.add_argument("--budget-seconds", type=float)
     run.add_argument("--first-ids", type=Path, help="JSON list of ids to run first")
+    run.add_argument("--tau-reference", type=Path, help="tau-reference JSON: run the perturbation test for these ids")
+    sample = sub.add_parser("tau-reference", help="proportional category-stratified sample for the tau percentiles")
+    sample.add_argument("--db", type=Path, required=True)
+    sample.add_argument("--manifest", type=Path)
+    sample.add_argument("--size", type=int, required=True)
+    sample.add_argument("--seed", type=int, default=11)
+    sample.add_argument("--output", type=Path, required=True)
     videos = sub.add_parser("run-videos", help="simulate the preset clips listed in <work>/clips.json")
     videos.add_argument("--work", type=Path, required=True)
     final = sub.add_parser("finalize", help="UMAPs, state cloud and site / Hub exports")
@@ -419,7 +469,15 @@ def main():
         result = run_database(args.db, args.work, manifest=args.manifest, perturbed_images=args.perturbed_images,
                               hold_batch=args.hold_batch, perturbation_batch=args.perturbation_batch, chunk=args.chunk,
                               budget_seconds=args.budget_seconds,
-                              first_ids=json.loads(args.first_ids.read_text()) if args.first_ids else None)
+                              first_ids=json.loads(args.first_ids.read_text()) if args.first_ids else None,
+                              tau_reference=args.tau_reference)
+    elif args.command == "tau-reference":
+        rows = base.read_manifest(args.db, args.manifest)
+        ids, counts = tau_reference_sample(rows, args.size, args.seed)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps({"size": args.size, "seed": args.seed, "images": len(rows),
+                                           "per_category": counts, "ids": ids}))
+        result = {"size": len(ids), "images": len(rows), "per_category": counts}
     elif args.command == "run-videos":
         result = run_videos(args.work / "clips.json", args.work)
     elif args.command == "finalize":
